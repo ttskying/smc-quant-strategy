@@ -235,7 +235,7 @@ def _run_main_steps():
     # FIX(2026-09-13, 第八轮审计 6.2): 传 --production —— 该分支含 freshness/artifact
     # 硬门禁(缺失即硬失败), 生产链必须走生产模式而非研究默认(审计 §6.2:
     # "生产入口存在"与"生产入口实际使用"不一致)。
-    rc2 = run("current_scanner.py", "--refresh", "--production", timeout=2400)
+    rc2 = run("current_scanner.py", "--production", timeout=7200)
     step_status["scanner"] = rc2
     # 2b. continuation scanner (MARKUP structure support, v20c leg)
     rc2b = run("continuation_scanner.py", timeout=1800)
