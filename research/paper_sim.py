@@ -1170,8 +1170,23 @@ def daily_selection():
     conn = sqlite3.connect(CFG.ANNOUNCE_DB)
     cur = conn.cursor()
     if _event_enabled:
-        cur.execute("SELECT DISTINCT date FROM announce ORDER BY date DESC LIMIT 5")
-        recent_days = [r[0] for r in cur.fetchall()]
+        # FIX(2026-12-01, R148): 原 LIMIT 5 按 DISTINCT 日期取, 周末/节假日披露日会挤占
+        # 交易日名额(如 12-01 窗口只剩 12-01/11-30/11-29周日/11-27/11-26 三个有效交易日,
+        # 11-25 及更早被挤出) → 多取后过滤掉周末, 严格保留最近 5 个交易日。
+        cur.execute("SELECT DISTINCT date FROM announce ORDER BY date DESC LIMIT 15")
+        _dtm = __import__("datetime").datetime
+        recent_days = []
+        for _r in cur.fetchall():
+            _ds = str(_r[0] or "")[:10]
+            try:
+                _wd = _dtm.strptime(_ds.replace("-", ""), "%Y%m%d").weekday()
+            except Exception:
+                continue
+            if _wd >= 5:
+                continue  # 周六/周日披露不计入交易日窗口
+            recent_days.append(_ds)
+            if len(recent_days) >= 5:
+                break
     else:
         recent_days = []
     led = load_ledger()

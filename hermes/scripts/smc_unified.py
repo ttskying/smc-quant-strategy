@@ -3899,7 +3899,7 @@ def build_monitor(start='', end=''):
 <table><tr><th>扫描事件</th><th>新增选入</th><th>跳过:重复</th><th>跳过:阶段</th><th>跳过:ADX</th><th>跳过:强市</th><th>跳过:无数据</th><th>顺延:周末披露</th></tr>
 <tr><td>{_st.get("scanned",0)}</td><td style="color:#3fb950">{_st.get("selected",0)}</td><td>{_st.get("skipped_dup",0)}</td><td>{_st.get("skipped_stage",0)}</td><td>{_st.get("skipped_adx",0)}</td><td>{_st.get("skipped_strong",0)}</td><td>{_st.get("skipped_nodata",0)}</td><td style="color:#58a6ff">{_st.get("rolled_weekend",0)}</td></tr></table>
 {_sd_html}
-<p style="color:#8b949e">扫描最近 5 日公告（增持/回购）；跳过原因：阶段不合格(非ACCUM/DOWNTREND)、ADX<20、强市(proxy>2%)、无K线数据、已存在。顺延=周末/节假日披露按前一交易日评估(R52修复, 原误报"K线无此日期")。</p></div>'''
+<p style="color:#8b949e">扫描最近 5 个<b>交易日</b>公告（增持/回购, R148 修复: 原按自然日取 5 个 DISTINCT 日期, 周日披露会挤占名额导致漏扫前一交易日); 跳过原因：阶段不合格(非ACCUM/DOWNTREND)、ADX<20、强市(proxy>2%)、无K线数据、已存在。顺延=周末/节假日披露按前一交易日评估(R52修复, 原误报"K线无此日期")。</p></div>'''
         except Exception:
             _selr_html = ''
         # FIX(2026-08-22): realtime price records (for analysis/review)
