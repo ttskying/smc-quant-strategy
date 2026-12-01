@@ -1,0 +1,3 @@
+﻿simtrade=200 len=12725
+chart lines=11 zones=8
+shot bytes=138575

@@ -6745,7 +6745,7 @@ def build_trade():
 <style>""" + CSS + """
 #pnl-chart { width: 100%; height: 280px; margin: 12px 0; }
 </style></head><body>
-<nav><span class="brand">SMC {FRONTEND_VERSION}</span><a href="/">仪表</a><a href="/kline">K线</a><a href="/backtest">回测</a><a href="/monitor">选股</a><a href="/live">实时</a><a href="/trade" class="active">💰交易</a><a href="/docs">文档</a></nav>
+<nav><span class="brand">SMC {FRONTEND_VERSION}</span><a href="/">仪表</a><a href="/kline">K线</a><a href="/backtest">回测</a><a href="/monitor">选股</a><a href="/live">实时</a><a href="/trade" class="active">💰交易</a><a href="/simtrade">📈模拟看板</a><a href="/docs">文档</a></nav>
 <div class="container">
 <div class="card"><h2>💰 实时交易模拟 <span id="update-time" style="font-size:12px;color:#8b949e"></span>
 <button id="scan-btn" onclick="scanPicks()" style="background:var(--accent);color:#000;border:none;padding:4px 12px;border-radius:4px;cursor:pointer;margin-left:12px">🔍 扫描选股</button>
@@ -7053,6 +7053,33 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self._api_live_combo())
         elif path == '/trade':
             self._html(build_trade())
+        # ── R149: SMC 模拟交易看板（新模块 sim_desk.py，复用 paper_ledger + 日K缓存 + pine_like 引擎）──
+        elif path == '/simtrade':
+            try:
+                import sim_desk as _sd
+                self._html(_sd.build_simtrade_page())
+            except Exception as _e:
+                self._html("<html><body style='background:#0a0e14;color:#c9d1d9;font-family:sans-serif'>"
+                           "<h2>模拟看板加载失败</h2><pre style='color:#f85149'>" + html.escape(str(_e)) + "</pre>"
+                           "<p><a href='/' style='color:#58a6ff'>返回仪表</a></p></body></html>")
+        elif path == '/api/sim_book':
+            try:
+                import sim_desk as _sd
+                self._json(_sd.load_book())
+            except Exception as _e:
+                self._json({"ok": False, "error": str(_e)})
+        elif path == '/api/sim_chart':
+            try:
+                import sim_desk as _sd
+                _sym = qs.get('symbol', [''])[0]
+                try:
+                    _lim = int(qs.get('bars', ['260'])[0])
+                except Exception:
+                    _lim = 260
+                _lim = max(80, min(800, _lim))
+                self._json(_sd.build_chart_option(_sym, limit=_lim))
+            except Exception as _e:
+                self._json({"error": str(_e)})
         elif path == '/api/trade/status':
             self._api_trade_status()
         elif path == '/api/trade/scan':

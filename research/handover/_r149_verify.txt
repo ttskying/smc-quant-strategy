@@ -1,0 +1,4 @@
+﻿simtrade=200 len=12725
+hasTable=True hasCharts=True
+book rows=4 charts=4 pending=4
+chart meta={"symbol":"000652.SZ","bars":260,"signals":32,"zones":8,"lines":12,"points":18,"status":"PENDING_ORDER"}
