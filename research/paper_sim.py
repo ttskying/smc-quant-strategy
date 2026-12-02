@@ -2214,6 +2214,25 @@ def realtime_monitor():
                 _snap4core["today"] = cn_today()
                 _snap4core["bars_since_fill"] = _bars_sf
                 _xr = _core_exit(_pos4core, _snap4core)
+                # R152 影子守卫（记录-only, 不改行为）: SL 触发时用 15min 结构判断
+                # 是「开盘洗盘噪声」还是「结构真破坏」, 供后续升级为强制规则前积累样本。
+                if _xr.get("exit") and _xr.get("reason") in ("SL_HIT", "BE", "SL_GAP"):
+                    try:
+                        import opening_guard as _og
+                        _ov = _og.verdict(t["code"])
+                        if _ov:
+                            _og.shadow_log(t["code"], {
+                                "phase": "would_exit", "reason": _xr.get("reason"),
+                                "sl": sl1, "entry": ep,
+                                "verdict": _ov.get("verdict"),
+                                "dip_pct": _ov.get("dip_pct"), "rec_pct": _ov.get("rec_pct"),
+                                "spike_pct": _ov.get("spike_pct"), "fall_pct": _ov.get("fall_pct"),
+                                "struct_break": _ov.get("struct_break"),
+                                "should_hold": _ov.get("verdict") in ("NOISE_SWEEP", "NOISE_SPIKE"),
+                                "filled_at": t.get("filled_at"),
+                            })
+                    except Exception:
+                        pass
                 if _xr.get("exit"):
                     t["status"] = "CLOSED"
                     t["exit_reason"] = _xr["reason"]

@@ -1,0 +1,7 @@
+﻿loop PID 11892
+--- stderr tail ---
+    import paper_sim as ps
+  File "E:\test\smc_project\research\paper_sim.py", line 1025
+    "alpha_expect": (lambda cc2, ccst: (lambda a: a["alpha_expect"] if a else None)(
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+SyntaxError: invalid syntax. Perhaps you forgot a comma?
