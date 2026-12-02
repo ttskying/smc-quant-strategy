@@ -2095,6 +2095,33 @@ def realtime_monitor():
                     t["status"] = "FILLED"
                     t["filled_price"] = _fr["price"]
                     t["filled_at"] = cn_now("%Y-%m-%d %H:%M:%S")
+                    # R154 前向采样（记录-only）: 成交时记录"入场日开盘首小时形态",
+                    # 供后续与最终 pnl 联结, 验证 NOISE_SPIKE 是否真的更差(R154 初测
+                    # n=29 PF0.82 vs 全池1.25, bootstrap P=0.84 未达显著 → 继续攒样本)。
+                    try:
+                        import opening_guard as _og2
+                        _shape = _og2.verdict(t["code"])
+                        if _shape:
+                            t["opening_shape"] = {
+                                "verdict": _shape.get("verdict"),
+                                "dip_pct": _shape.get("dip_pct"),
+                                "rec_pct": _shape.get("rec_pct"),
+                                "spike_pct": _shape.get("spike_pct"),
+                                "fall_pct": _shape.get("fall_pct"),
+                                "struct_break": _shape.get("struct_break"),
+                                "ts": _shape.get("ts"),
+                            }
+                            _og2.shadow_log(t["code"], {
+                                "phase": "entry", "symbol": t["code"], "name": t.get("name"),
+                                "fill_price": _fr["price"],
+                                "source": _fr.get("price_source"),
+                                "verdict": _shape.get("verdict"),
+                                "dip_pct": _shape.get("dip_pct"), "rec_pct": _shape.get("rec_pct"),
+                                "spike_pct": _shape.get("spike_pct"),
+                                "fall_pct": _shape.get("fall_pct"),
+                            })
+                    except Exception:
+                        pass
                     # FIX(2026-09-08, 复审 P1-1): 成交记录撮合规则与价格来源
                     t["fill_rule"] = _fr.get("fill_rule") or t.get("fill_rule") or "core.execution:try_fill"
                     t["fill_price_source"] = _fr.get("price_source", "core")
