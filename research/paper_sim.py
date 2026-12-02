@@ -2019,24 +2019,26 @@ def realtime_monitor():
                    "planned_tp": t.get("tp2") or t.get("tp_price"),
                    "valid_from": t.get("valid_from", "")}
             _fr = _core_fill(_fo, _snap)
-            # FIX(2026-09-13, R8 执行合同): 成交时几何守卫 —— fill 价 >= SL 即时撤单。
-            # 订单生成时 limit(×0.99) 可能 < sl1(DOWNTREND 反弹锚点在回踩价上方, 已有
-            # 5/139 历史实例), 触价成交必然亏损 SL; 开盘兜底价若 >= SL 同理非法。
-            # simulate 对此几何 BAD_ENTRY skip —— 纸面必须在成交点同语义 fail-closed,
-            # 消除回测/纸面分裂(R8 fill-level 回放发现)。
-            if _fr.get("filled") and float(_fr["price"] or 0) >= float(
-                    _fo.get("planned_sl") or 0) > 0:
+            # FIX(2026-09-13, R8 执行合同): 成交时几何守卫 —— SL >= fill 价即时撤单。
+            # 【BUGFIX 2026-12-02 R151】原实现写成 fill >= SL 撤单, 方向与语义相反:
+            # 做多的合法几何永远是 SL < fill, 故原写法把每一笔合法单都在成交瞬间误杀
+            # (2026-09-14~12-02 共 97 笔, 逐单核验 sl<entry 全部合法, 0 笔真非法)。
+            # 权威语义见 core/execution.entry_ok: `if ep <= 0 or sl >= ep: BAD_ENTRY`,
+            # 即只有 SL >= 入场价(风险距离<=0)才非法。此处按同一方向修正。
+            _sl_v = float(_fo.get("planned_sl") or 0)
+            _px_v = float(_fr.get("price") or 0) if _fr.get("filled") else 0.0
+            if _fr.get("filled") and _sl_v >= _px_v > 0:
                 t["status"] = "EXPIRED"
                 t["expire_reason"] = "BAD_GEOMETRY_FILL_GE_SL"
                 t["not_filled_reason"] = "BAD_GEOMETRY_FILL_GE_SL"
-                t["note"] = (t.get("note", "") + f" | R8合同守卫: fill价{_fr['price']}>=" +
-                             f"SL{_fo.get('planned_sl')} → 撤单(回测BAD_ENTRY同语义)").strip()
+                t["note"] = (t.get("note", "") + f" | R8合同守卫: SL{_sl_v}>=" +
+                             f"fill价{_px_v} → 撤单(回测BAD_ENTRY同语义)").strip()
                 _append_realtime_log({
                     "ts": cn_now("%Y-%m-%d %H:%M:%S"), "code": t["code"],
                     "name": t.get("name", ""), "price": _fr["price"], "status": "EXPIRED",
                     "note": "BAD_GEOMETRY_FILL_GE_SL(R8 守卫)",
                 })
-                print(f"[R8守卫] {t['code']} fill价{_fr['price']}>=SL{_fo.get('planned_sl')} → 撤单(与回测BAD_ENTRY同语义)", flush=True)
+                print(f"[R8守卫] {t['code']} SL{_sl_v}>=fill价{_px_v} → 撤单(与回测BAD_ENTRY同语义)", flush=True)
             elif _fr.get("filled"):
                 # FIX(2026-09-13, 第八轮审计 P1-9): 成交前二次校验 —— 订单创建时的
                 # gate 结果在成交时点可能已失效(同日其它订单先成交推高总暴露/持仓
