@@ -1735,7 +1735,13 @@ def daily_selection():
                    "days": recent_days, "stats": _sel_stats,
                    "day_status": _day_status,
                    "new_orders": [{"code": o[0], "name": o[1], "date": o[2], "price": o[3]} for o in new_orders],
-                   "skipped_detail": _skipped_detail[-50:]},
+                   # FIX(2026-12-02, R156): 原 _skipped_detail[-50:] 取的是列表尾部, 而
+                   # recent_days 按「今天→往前」顺序遍历 → 尾部恰好是最老两天, 前端
+                   # "最近20条"因此永远显示旧日期(看起来像没更新)。改为按披露日倒序
+                   # 排序后取前50(最新优先)。
+                   "skipped_detail": sorted(_skipped_detail,
+                                            key=lambda x: str(x.get("date") or ""),
+                                            reverse=True)[:50]},
                   open(os.path.join(ROOT, "selection_result.json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
     except Exception:
