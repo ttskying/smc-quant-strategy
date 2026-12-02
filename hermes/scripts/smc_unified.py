@@ -7080,6 +7080,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_sd.build_chart_option(_sym, limit=_lim))
             except Exception as _e:
                 self._json({"error": str(_e)})
+        elif path == '/api/sim_settle':
+            try:
+                import sim_desk as _sd
+                _st = _sd.load_settlement()
+                self._json({'overall': _st.get('overall'), 'funnel': _st.get('funnel'),
+                            'unrealized': _st.get('unrealized'), 'streak': _st.get('streak'),
+                            'by_reason': _st.get('by_reason'), 'by_combo': _st.get('by_combo'),
+                            'by_month': _st.get('by_month'), 'by_stage': _st.get('by_stage'),
+                            'curve_points': len(_st.get('curve') or []),
+                            'equity_option': _sd.build_settlement_option(_st)})
+            except Exception as _e:
+                self._json({"error": str(_e)})
         elif path == '/api/trade/status':
             self._api_trade_status()
         elif path == '/api/trade/scan':

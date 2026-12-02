@@ -375,6 +375,193 @@ def load_book():
     return {'summary': summary, 'rows': rows, 'charts': charts}
 
 
+def _stats(pnls):
+    """一组盈亏% -> 结算指标。等权单笔口径。"""
+    ps = [p for p in pnls if p is not None]
+    n = len(ps)
+    if not n:
+        return {'n': 0}
+    wins = [p for p in ps if p > 0]
+    losses = [p for p in ps if p < 0]
+    gp = sum(wins)
+    gl = -sum(losses)
+    srt = sorted(ps)
+    median = srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2.0
+    return {
+        'n': n,
+        'avg': _rnd(sum(ps) / n),
+        'median': _rnd(median),
+        'cum': _rnd(sum(ps)),
+        'wr': _rnd(len(wins) / n * 100),
+        'gp': _rnd(gp),
+        'gl': _rnd(gl),
+        'pf': _rnd(gp / gl) if gl > 0 else None,
+        'avg_win': _rnd(gp / len(wins)) if wins else None,
+        'avg_loss': _rnd(-gl / len(losses)) if losses else None,
+        'expectancy': _rnd(sum(ps) / n),
+        'best': _rnd(max(ps)),
+        'worst': _rnd(min(ps)),
+        'win_n': len(wins),
+        'loss_n': len(losses),
+    }
+
+
+def _max_drawdown(curve):
+    """curve: 累计% 序列 -> 最大回撤(百分点)"""
+    peak = -1e9
+    mdd = 0.0
+    for v in curve:
+        peak = max(peak, v)
+        mdd = min(mdd, v - peak)
+    return _rnd(mdd)
+
+
+def load_settlement():
+    """完整结算：已实现盈亏、分布、曲线、未成交与未实现。
+
+    口径说明（页面会标注）：
+      - 单笔等权：每笔权重相同，平均=简单平均，累计=各笔 pnl% 直接相加
+      - 逐月按 **signal_date 月份** 分组（exit_date 仅 58/138 条历史记录有）
+      - 权益曲线排序：exit_date → filled_at → signal_date
+    """
+    led = load_ledger()
+    rt = _realtime_prices()
+
+    closed, expired, pending, open_pos = [], [], [], []
+    for t in led:
+        if not isinstance(t, dict):
+            continue
+        st = str(t.get('status') or '')
+        if st == 'CLOSED':
+            closed.append(t)
+        elif st == 'EXPIRED':
+            expired.append(t)
+        elif st == 'PENDING_ORDER':
+            pending.append(t)
+        elif st in ('FILLED', 'OPEN'):
+            open_pos.append(t)
+
+    def _dkey(t):
+        return (str(t.get('exit_date') or '')[:10].replace('-', '')
+                or str(t.get('filled_at') or '')[:10].replace('-', '')
+                or str(t.get('signal_date') or '')[:10].replace('-', ''))
+
+    closed.sort(key=_dkey)
+
+    pnls = []
+    for t in closed:
+        p = _num(t.get('pnl_pct'))
+        if p is None:
+            p = _num(t.get('pnl'))
+        pnls.append(p)
+
+    overall = _stats(pnls)
+
+    # 累计曲线：等权累加（百分点） + 复利净值（贴近真实结算）
+    curve, cum, eq = [], 0.0, 1.0
+    for i, (t, p) in enumerate(zip(closed, pnls)):
+        if p is None:
+            continue
+        cum += p
+        eq *= (1.0 + p / 100.0)
+        curve.append({'i': i + 1, 'date': _dkey(t), 'code': str(t.get('code') or ''),
+                      'pnl': _rnd(p), 'cum': _rnd(cum),
+                      'cum_c': _rnd((eq - 1.0) * 100.0),
+                      'eq': _rnd(eq, 4)})
+    overall['mdd'] = _max_drawdown([c['cum'] for c in curve]) if curve else None
+    overall['mdd_c'] = _max_drawdown([c['cum_c'] for c in curve]) if curve else None
+    overall['cum_compound'] = curve[-1]['cum_c'] if curve else None
+
+    # 按出场原因
+    by_reason = {}
+    for t, p in zip(closed, pnls):
+        r = str(t.get('exit_reason') or 'UNKNOWN')
+        by_reason.setdefault(r, []).append(p)
+    by_reason = {k: _stats(v) for k, v in sorted(by_reason.items(), key=lambda kv: -len(kv[1]))}
+
+    # 按组合类型
+    by_combo = {}
+    for t, p in zip(closed, pnls):
+        c = str(t.get('signal_combo') or 'UNKNOWN')
+        by_combo.setdefault(c, []).append(p)
+    by_combo = {k: _stats(v) for k, v in sorted(by_combo.items(), key=lambda kv: -len(kv[1]))}
+
+    # 按月（信号月）
+    by_month = {}
+    for t, p in zip(closed, pnls):
+        m = str(t.get('signal_date') or '')[:7].replace('-', '') or '未知'
+        m = m[:4] + '-' + m[4:6] if len(m) == 6 else m
+        by_month.setdefault(m, []).append(p)
+    by_month = {k: _stats(v) for k, v in sorted(by_month.items())}
+
+    # 按阶段
+    by_stage = {}
+    for t, p in zip(closed, pnls):
+        s = str(t.get('stage') or 'UNKNOWN')
+        by_stage.setdefault(s, []).append(p)
+    by_stage = {k: _stats(v) for k, v in sorted(by_stage.items(), key=lambda kv: -len(kv[1]))}
+
+    # 未实现（持仓浮盈）
+    unreal, unreal_rows = 0.0, []
+    for t in open_pos:
+        code = str(t.get('code') or '')
+        entry = _num(t.get('filled_price')) or _num(t.get('entry_price'))
+        mark = _num(t.get('mark_price')) or rt.get(code)
+        p = _num(t.get('mark_pnl_pct'))
+        if p is None and entry and mark:
+            p = (mark / entry - 1) * 100.0
+        if p is not None:
+            unreal += p
+            unreal_rows.append({'symbol': _norm_symbol(code), 'name': t.get('name') or '',
+                                'pnl': _rnd(p)})
+
+    # 挂单转化（漏斗）
+    total = len(closed) + len(expired) + len(pending) + len(open_pos)
+    funnel = {
+        'total': total,
+        'closed': len(closed),
+        'expired': len(expired),
+        'pending': len(pending),
+        'holding': len(open_pos),
+        'fill_rate': _rnd(len(closed) / total * 100) if total else None,
+        'expire_rate': _rnd(len(expired) / total * 100) if total else None,
+    }
+
+    # 过期原因归类（若记录里带 not_filled_reason）
+    exp_reason = {}
+    for t in expired:
+        r = str(t.get('not_filled_reason') or t.get('exit_reason') or '未触价/超时')
+        exp_reason[r] = exp_reason.get(r, 0) + 1
+
+    # 连盈/连亏
+    streak_w = streak_l = cur_w = cur_l = 0
+    for p in pnls:
+        if p is None:
+            continue
+        if p > 0:
+            cur_w += 1
+            cur_l = 0
+        elif p < 0:
+            cur_l += 1
+            cur_w = 0
+        streak_w = max(streak_w, cur_w)
+        streak_l = max(streak_l, cur_l)
+
+    return {
+        'overall': overall,
+        'by_reason': by_reason,
+        'by_combo': by_combo,
+        'by_month': by_month,
+        'by_stage': by_stage,
+        'curve': curve,
+        'unrealized': {'sum': _rnd(unreal), 'n': len(unreal_rows), 'rows': unreal_rows},
+        'funnel': funnel,
+        'expire_reasons': exp_reason,
+        'streak': {'max_win': streak_w, 'max_loss': streak_l},
+        'generated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+
+
 def _reason_text(rec):
     combo = str(rec.get('combo') or '')
     if 'BUYBACK' in combo or 'HOLDER' in combo:
@@ -681,6 +868,8 @@ tr:hover td{background:rgba(88,166,255,0.04)}
 
 <div class="kpis">__KPI__</div>
 
+__SETTLE__
+
 <div class="card"><h2>持仓 / 挂单 / 近期平仓</h2>
 <table><thead><tr>
 <th>状态</th><th>代码</th><th>名称</th><th>组合逻辑</th><th>信号日</th><th>入场</th><th>现价</th>
@@ -720,9 +909,201 @@ function initOne(sym){
   for(var i=0;i<CHARTS.length;i++){ ps.push(initOne(CHARTS[i])); }
   Promise.all(ps);
 })();
+// 权益曲线
+(function(){
+  var dom = document.getElementById('equity_chart');
+  if(!dom) return;
+  fetch('/api/sim_settle')
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var opt = d.equity_option;
+      if(!opt){ dom.innerHTML = "<p style='color:#8b949e'>无结算数据</p>"; return; }
+      var inst = echarts.init(dom, null, {renderer:'canvas'});
+      inst.setOption(opt);
+      chartsInst['__equity__'] = inst;
+    })
+    .catch(function(e){ dom.innerHTML = "<p style='color:#f85149'>曲线加载失败: "+e+"</p>"; });
+})();
 window.addEventListener('resize', function(){ for(var k in chartsInst){ chartsInst[k].resize(); } });
 </script>
 </body></html>"""
+
+
+def _fmt_signed(v, suffix='%'):
+    if v is None:
+        return '-'
+    return ('%+.2f' % v) + suffix
+
+
+def _pc(v):
+    if v is None:
+        return '#8b949e'
+    return '#3fb950' if v > 0 else ('#f85149' if v < 0 else '#8b949e')
+
+
+def _settle_table(title, dist, note=''):
+    """通用分布表：名称 | 笔数 | 平均 | 中位 | 胜率 | 盈亏比 | 累计"""
+    if not dist:
+        return ''
+    trs = []
+    for k, v in dist.items():
+        if not v or not v.get('n'):
+            continue
+        trs.append(
+            "<tr><td class='mono'>" + html_escape(k) + "</td>"
+            + "<td class='mono'>" + str(v['n']) + "</td>"
+            + "<td class='mono' style='color:" + _pc(v.get('avg')) + "'>" + _fmt_signed(v.get('avg')) + "</td>"
+            + "<td class='mono' style='color:" + _pc(v.get('median')) + "'>" + _fmt_signed(v.get('median')) + "</td>"
+            + "<td class='mono'>" + (('%.1f%%' % v['wr']) if v.get('wr') is not None else '-') + "</td>"
+            + "<td class='mono'>" + (('%.2f' % v['pf']) if v.get('pf') is not None else '-') + "</td>"
+            + "<td class='mono' style='color:" + _pc(v.get('cum')) + "'>" + _fmt_signed(v.get('cum')) + "</td></tr>")
+    if not trs:
+        return ''
+    return ("<div class='card'><h3>" + html_escape(title) + "</h3>"
+            + ("<p style='color:#8b949e;font-size:11px'>" + note + "</p>" if note else '')
+            + "<table><thead><tr><th>分组</th><th>笔数</th><th>平均</th><th>中位</th>"
+              "<th>胜率</th><th>盈亏比PF</th><th>累计</th></tr></thead><tbody>"
+            + ''.join(trs) + "</tbody></table></div>")
+
+
+def build_settlement_section(settle):
+    """结算区块 HTML（KPI + 曲线容器 + 多维度明细 + 漏斗）"""
+    o = settle.get('overall') or {}
+    f = settle.get('funnel') or {}
+    u = settle.get('unrealized') or {}
+    st = settle.get('streak') or {}
+
+    # 覆盖期 / 历史批次 / 剔除后口径（保证"不可直接比较"这段是真实数字）
+    by_month = settle.get('by_month') or {}
+    months = sorted(by_month.keys())
+    period = (months[0] + ' ~ ' + months[-1]) if months else '未知'
+    by_reason = settle.get('by_reason') or {}
+    legacy_n = (by_reason.get('PAPER_ADJUDICATE') or {}).get('n', 0) or 0
+    exleg = '无数据'
+    try:
+        led = load_ledger()
+        ps = [float(t.get('pnl_pct')) for t in led
+              if isinstance(t, dict) and str(t.get('status')) == 'CLOSED'
+              and str(t.get('exit_reason')) != 'PAPER_ADJUDICATE' and t.get('pnl_pct') is not None]
+        if ps:
+            s2 = _stats(ps)
+            exleg = ('%d 笔 ｜ 平均 %+.2f%% ｜ 胜率 %.1f%% ｜ PF %.2f'
+                     % (s2['n'], s2['avg'], s2['wr'], s2['pf'] if s2.get('pf') is not None else 0))
+    except Exception:
+        pass
+
+    kpis = [
+        ('已平仓笔数', str(o.get('n', 0)), '#c9d1d9'),
+        ('胜率', ('-' if o.get('wr') is None else '%.1f%%' % o['wr']), '#58a6ff'),
+        ('盈亏比 PF', ('-' if o.get('pf') is None else '%.2f' % o['pf']), _pc(o.get('pf') and o['pf'] - 1)),
+        ('平均每笔', _fmt_signed(o.get('avg')), _pc(o.get('avg'))),
+        ('期望值', _fmt_signed(o.get('expectancy')), _pc(o.get('expectancy'))),
+        ('平均盈 / 平均亏', ('-' if o.get('avg_win') is None else '%+.2f%% / %+.2f%%' % (o['avg_win'], o['avg_loss'])), '#bc8cff'),
+        ('累计(等权)', _fmt_signed(o.get('cum')), _pc(o.get('cum'))),
+        ('累计(复利)', _fmt_signed(o.get('cum_compound')), _pc(o.get('cum_compound'))),
+        ('最大回撤(复利)', _fmt_signed(o.get('mdd_c')), '#f85149'),
+        ('最好 / 最差', ('-' if o.get('best') is None else '%+.1f%% / %+.1f%%' % (o['best'], o['worst'])), '#d29922'),
+        ('最大连盈 / 连亏', str(st.get('max_win', 0)) + ' / ' + str(st.get('max_loss', 0)), '#8b949e'),
+        ('未实现浮盈', (_fmt_signed(u.get('sum')) + (" (" + str(u.get('n', 0)) + "笔)" if u.get('n') else '')), _pc(u.get('sum'))),
+    ]
+    kpi_html = ''.join(
+        "<div class='kpi'><div class='kv' style='color:" + c + ";font-size:15px'>" + html_escape(v) + "</div>"
+        + "<div class='kl'>" + html_escape(k) + "</div></div>" for k, v, c in kpis)
+
+    # 挂单转化漏斗
+    funnel_html = (
+        "<div class='card'><h3>挂单转化漏斗（全部 " + str(f.get('total', 0)) + " 笔信号）</h3>"
+        "<table><thead><tr><th>结果</th><th>笔数</th><th>占比</th><th>说明</th></tr></thead><tbody>"
+        "<tr><td style='color:#3fb950'>已成交并平仓</td><td class='mono'>" + str(f.get('closed', 0)) + "</td>"
+        "<td class='mono'>" + (('%.1f%%' % f['fill_rate']) if f.get('fill_rate') is not None else '-') + "</td>"
+        "<td style='font-size:11px;color:#8b949e'>回踩限价成交/次日开盘兜底 → 已结算</td></tr>"
+        "<tr><td style='color:#d29922'>挂单过期未成交</td><td class='mono'>" + str(f.get('expired', 0)) + "</td>"
+        "<td class='mono'>" + (('%.1f%%' % f['expire_rate']) if f.get('expire_rate') is not None else '-') + "</td>"
+        "<td style='font-size:11px;color:#8b949e'>未回踩到价 / TTl 到期 / 几何非法撤单</td></tr>"
+        "<tr><td style='color:#58a6ff'>当前挂单中</td><td class='mono'>" + str(f.get('pending', 0)) + "</td>"
+        "<td class='mono'>-</td><td style='font-size:11px;color:#8b949e'>等待成交</td></tr>"
+        "<tr><td style='color:#3fb950'>当前持仓</td><td class='mono'>" + str(f.get('holding', 0)) + "</td>"
+        "<td class='mono'>-</td><td style='font-size:11px;color:#8b949e'>未平仓，盈亏未实现</td></tr>"
+        "</tbody></table></div>")
+
+    exp = settle.get('expire_reasons') or {}
+    exp_html = ''
+    if exp:
+        rows = ''.join("<tr><td style='font-size:11px'>" + html_escape(k) + "</td><td class='mono'>" + str(v) + "</td></tr>"
+                       for k, v in sorted(exp.items(), key=lambda kv: -kv[1]))
+        exp_html = ("<div class='card'><h3>过期/未成交原因</h3><table><thead><tr><th>原因</th><th>笔数</th>"
+                    "</tr></thead><tbody>" + rows + "</tbody></table></div>")
+
+    tables = (_settle_table('按出场原因结算', settle.get('by_reason'),
+                            'SL_HIT=结构止损 ｜ TIME_STOP=时间止损 ｜ TP*=分批止盈 ｜ BE=保本 ｜ SL_GAP=跳空止损 ｜ PAPER_ADJUDICATE=历史批次裁决')
+              + _settle_table('按信号组合结算', settle.get('by_combo'),
+                              'BUYBACK_STRONG=回购强信号 ｜ HOLDER_INCREASE=股东增持 ｜ EVENT_LEGACY=旧事件腿')
+              + _settle_table('按阶段结算', settle.get('by_stage'), 'ACCUM/DOWNTREND=吸筹下跌（策略目标阶段）')
+              + _settle_table('按月结算（按信号月）', settle.get('by_month'),
+                              '注：exit_date 仅 58/138 条历史记录提供，故按月统一用 signal_date 分组'))
+
+    return ("""
+<div class="card" style="border-left:3px solid #bc8cff">
+<h2>💰 结算与盈亏统计（等权单笔口径）</h2>
+<p style="color:#8b949e;font-size:12px">
+口径：每笔权重相同；平均 = 简单平均；累计(等权) = 各笔 pnl% 直接相加（百分点）；累计(复利) = ∏(1+r) 连乘。
+结算范围 = 账本中所有 <b>CLOSED</b> 记录（__SC_N__ 笔），未成交的 EXPIRED 不计入盈亏。
+</p>
+<p style="color:#d29922;font-size:12px;background:rgba(210,153,34,0.08);padding:6px 8px;border-radius:4px">
+⚠️ <b>与回测不可直接比较</b>：纸面账本只覆盖 <b>__SC_PERIOD__</b>（__SC_N__ 笔），其中 __SC_LEGACY__ 笔为历史 PAPER_ADJUDICATE 批次；
+且纸面按<b>真实回踩限价成交 + R8 几何守卫撤单</b>统计，回测按次日开盘假设成交 —— 两者成交假设不同，样本期也不同。
+剔除历史批次后同口径为：__SC_EXLEG__。
+</p>
+</div>
+<div class="kpis">__SC_KPI__</div>
+<div class="card"><h3>权益曲线（等权累计 vs 复利净值）</h3>
+<div id="equity_chart" style="width:100%;height:300px"></div>
+<p style="color:#8b949e;font-size:11px">横轴为平仓序号（非日历时间，因出场日期仅部分记录提供），悬停查看代码/日期/单笔盈亏。</p></div>
+__SC_FUNNEL__
+__SC_TABLES__
+__SC_EXP__
+""".replace('__SC_N__', str(o.get('n', 0)))
+            .replace('__SC_PERIOD__', period)
+            .replace('__SC_LEGACY__', str(legacy_n))
+            .replace('__SC_EXLEG__', exleg)
+            .replace('__SC_KPI__', kpi_html)
+            .replace('__SC_FUNNEL__', funnel_html)
+            .replace('__SC_TABLES__', tables)
+            .replace('__SC_EXP__', exp_html))
+
+
+def build_settlement_option(settle):
+    """权益曲线 ECharts option"""
+    curve = settle.get('curve') or []
+    xs = [str(c['i']) for c in curve]
+    cum = [c['cum'] for c in curve]
+    cump = [c['cum_c'] for c in curve]
+    return {
+        'animation': False,
+        'backgroundColor': '#0a0e14',
+        'tooltip': {'trigger': 'axis', 'backgroundColor': 'rgba(19,24,32,0.96)',
+                    'borderColor': '#30363d', 'textStyle': {'color': '#c9d1d9', 'fontSize': 11}},
+        'legend': {'data': ['等权累计(百分点)', '复利净值(%)'], 'textStyle': {'color': '#8b949e', 'fontSize': 10},
+                   'top': 4, 'right': 10},
+        'grid': {'left': 56, 'right': 20, 'top': 34, 'bottom': 34},
+        'xAxis': {'type': 'category', 'data': xs, 'boundaryGap': False,
+                  'axisLine': {'lineStyle': {'color': '#30363d'}},
+                  'axisLabel': {'color': '#8b949e', 'fontSize': 9},
+                  'splitLine': {'show': False}},
+        'yAxis': {'type': 'value', 'scale': True,
+                  'axisLine': {'lineStyle': {'color': '#30363d'}},
+                  'axisLabel': {'color': '#8b949e', 'fontSize': 9, 'formatter': '{value}%'},
+                  'splitLine': {'lineStyle': {'color': 'rgba(48,54,61,0.5)'}}},
+        'dataZoom': [{'type': 'inside'}],
+        'series': [
+            {'name': '等权累计(百分点)', 'type': 'line', 'data': cum, 'smooth': False,
+             'showSymbol': False, 'lineStyle': {'color': '#58a6ff', 'width': 1.6},
+             'areaStyle': {'color': 'rgba(88,166,255,0.10)'}},
+            {'name': '复利净值(%)', 'type': 'line', 'data': cump, 'smooth': False,
+             'showSymbol': False, 'lineStyle': {'color': '#3fb950', 'width': 1.6}},
+        ],
+        '_meta': {'points': len(curve)},
+    }
 
 
 def build_simtrade_page():
@@ -811,6 +1192,14 @@ def build_simtrade_page():
     out = out.replace('__CHARTS_JS__', json.dumps(charts, ensure_ascii=False))
     out = out.replace('__LEDGER_MTIME__', html_escape(s['ledger_mtime']))
     out = out.replace('__GENTIME__', html_escape(s['generated_at']))
+    # 结算区块
+    try:
+        settle = load_settlement()
+        sc_html = build_settlement_section(settle)
+    except Exception as _e:
+        sc_html = ("<div class='card'><h2>💰 结算与盈亏统计</h2>"
+                   "<p style='color:#f85149'>结算计算失败: " + html_escape(str(_e)) + "</p></div>")
+    out = out.replace('__SETTLE__', sc_html)
     return out
 
 

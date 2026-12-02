@@ -1,0 +1,5 @@
+﻿simtrade=200 len=29526
+结算=True 漏斗=True 原因表=True 曲线=True
+settle overall n=138 wr=44.2 pf=1.02 cum_c=-19.01
+equity series=2 points=138
+shot bytes=387374
