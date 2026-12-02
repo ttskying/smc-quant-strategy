@@ -1,0 +1,4 @@
+﻿simtrade=200 len=30510
+有涨跌幅列=True
+挂单行片段: or:#8b949e'>-</td></tr><tr><td><span style='color:#d29922;font-weight:bold'>挂单中</span></td><td class='mono'><a href='#c_000731_SZ' style='color:#58a6ff'>000731.SZ</a></td><td>四川美丰</td><td class='mono' style='font-size:11px'>BUYBACK_STRONG</td><td class='mono'>2026-12-02</td><td class='mono'>6.33</td><td class='mono' style='color:#58a6ff'>6.39<br/><span style='font-size:10px;color:#3fb950'>+0.95%</span></td><td class='mono' style='color:#8b949e;font-weight:bold'>-</td><td class='mono' style='font-size:10px;color:#3f
+book rows=8 首行day_chg=1.67

@@ -278,6 +278,44 @@ def _detect_signals(symbol, limit=260):
     return _normalize_sigs(inner, offset, min(limit, len(raw))), offset
 
 
+def _price_ctx(symbol, mark):
+    """现价 + 当日涨跌幅（相对昨收）。
+
+    返回 {price, price_src, day_chg_pct, prev_close, today_bar}
+    价格来源优先级: 调用方传入的 mark(账本 mark_price / 实时日志) > 日K最后一根收盘
+    """
+    bars, dates = _load_klines(symbol, 260)
+    if not bars:
+        return {'price': mark, 'price_src': 'ledger' if mark else None,
+                'day_chg_pct': None, 'prev_close': None, 'today_bar': False}
+    today = time.strftime('%Y%m%d')
+    last_d, last_c = dates[-1], bars[-1][1]
+    prev_c = bars[-2][1] if len(bars) >= 2 else None
+    if last_d == today:
+        # 日K已含今日 → 今日收盘 vs 昨日收盘
+        px = last_c
+        base = prev_c
+        today_bar = True
+    else:
+        # 日K不含今日 → 用传入的实时价 vs 日K最后收盘(昨收)
+        px = mark or last_c
+        base = last_c
+        today_bar = False
+    chg = None
+    if px and base and base > 0:
+        try:
+            chg = (float(px) / float(base) - 1) * 100.0
+        except Exception:
+            chg = None
+    return {
+        'price': px,
+        'price_src': ('realtime' if (mark and not today_bar) else ('daily_close' if today_bar else 'daily_close')),
+        'day_chg_pct': _rnd(chg),
+        'prev_close': base,
+        'today_bar': today_bar,
+    }
+
+
 def load_book():
     """账本 + 概览；只保留持仓/挂单/近期平仓。"""
     led = load_ledger()
@@ -296,6 +334,7 @@ def load_book():
             continue
 
         code = str(t.get('code') or '')
+        sym = _norm_symbol(code)
         entry = _num(t.get('filled_price')) or _num(t.get('entry_price'))
         mark = _num(t.get('mark_price')) or rt.get(code)
         pnl = _num(t.get('mark_pnl_pct'))
@@ -306,13 +345,17 @@ def load_book():
                 pnl = (mark / entry - 1) * 100.0
             except Exception:
                 pnl = None
+        # R155: 现价 + 当日涨跌幅（挂单/无 mark 的标的也能显示）
+        _pc = _price_ctx(sym, mark)
+        if mark is None and _pc.get('price'):
+            mark = _pc['price']
 
         subs = t.get('sub_signals') or []
         if not isinstance(subs, list):
             subs = []
 
         rows.append({
-            'symbol': _norm_symbol(code),
+            'symbol': sym,
             'code': code,
             'name': t.get('name') or '',
             'status': st,
@@ -328,6 +371,10 @@ def load_book():
             'filled_at': str(t.get('filled_at') or ''),
             'mark': _num(mark),
             'pnl_pct': _rnd(pnl),
+            # R155: 当日涨跌幅（相对昨收）+ 来源标注
+            'day_chg_pct': _pc.get('day_chg_pct'),
+            'prev_close': _pc.get('prev_close'),
+            'price_src': _pc.get('price_src'),
             'exit_reason': t.get('exit_reason') or '',
             'tp1': _num(t.get('tp1')), 'tp2': _num(t.get('tp2')),
             'tp3': _num(t.get('tp3')), 'tp4': _num(t.get('tp4')) or _num(t.get('tp_price')),
@@ -783,6 +830,12 @@ def build_chart_option(symbol, limit=260, zone_window=150):
     title = symbol + (' ' + rec['name'] if rec and rec['name'] else '')
     if rec:
         title += ' — ' + rec['status_text']
+        _px = rec.get('mark')
+        _chg = rec.get('day_chg_pct')
+        if _px:
+            title += ' ｜ 现价 ' + ('%.2f' % _px)
+        if _chg is not None:
+            title += ' (' + ('%+.2f%%' % _chg) + ')'
 
     return {
         'animation': False,
@@ -872,8 +925,8 @@ __SETTLE__
 
 <div class="card"><h2>持仓 / 挂单 / 近期平仓</h2>
 <table><thead><tr>
-<th>状态</th><th>代码</th><th>名称</th><th>组合逻辑</th><th>信号日</th><th>入场</th><th>现价</th>
-<th>实时盈亏</th><th>分层 TP</th><th>分层 SL</th><th>出场原因</th>
+<th>状态</th><th>代码</th><th>名称</th><th>组合逻辑</th><th>信号日</th><th>入场价</th><th>现价 / 涨跌幅</th>
+<th>持仓盈亏</th><th>分层 TP</th><th>分层 SL</th><th>出场原因</th>
 </tr></thead><tbody>__TABLE__</tbody></table></div>
 
 <h2 style="margin:16px 0 8px">逐股 K 线（SMC 结构 + 买卖点 + TP/SL）</h2>
@@ -1148,7 +1201,10 @@ def build_simtrade_page():
             + "<td class='mono' style='font-size:11px'>" + html_escape(r['combo']) + "</td>"
             + "<td class='mono'>" + html_escape(r['signal_date']) + "</td>"
             + "<td class='mono'>" + fmt(r['entry']) + "</td>"
-            + "<td class='mono' style='color:#58a6ff'>" + fmt(r['mark']) + "</td>"
+            + "<td class='mono' style='color:#58a6ff'>" + fmt(r['mark'])
+            + ("<br/><span style='font-size:10px;color:" + pnl_color(r.get('day_chg_pct')) + "'>"
+               + ('' if r.get('day_chg_pct') is None else '%+.2f%%' % r['day_chg_pct']) + "</span>"
+               if r.get('day_chg_pct') is not None else "") + "</td>"
             + "<td class='mono' style='color:" + pnl_color(pnl) + ";font-weight:bold'>"
             + ('-' if pnl is None else '%+.2f%%' % pnl) + "</td>"
             + "<td class='mono' style='font-size:10px;color:#3fb950'>" + html_escape(tp_txt) + "</td>"
