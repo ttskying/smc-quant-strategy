@@ -1839,6 +1839,38 @@ def daily_selection():
 # ---------- realtime monitor (1-min) ----------
 LOG_FILE = os.path.join(ROOT, "realtime_log.json")  # price snapshots for analysis
 
+# R157: 交易事件日志（append-only, 供 /simtrade 实时状态区展示触发事件）
+LIVE_EVENT_LOG = os.path.join(ROOT, "handover", "live_events.jsonl")
+
+
+def _log_live_event(kind, t, extra=None):
+    """记录一笔交易事件: FILL / TP1 / CLOSE / EXPIRE。
+
+    kind: 事件类型; t: 账本记录; extra: 附加字段(price/pnl/reason 等)
+    写入 research/handover/live_events.jsonl（只追加, 面板按时间倒序展示）。
+    """
+    try:
+        os.makedirs(os.path.dirname(LIVE_EVENT_LOG), exist_ok=True)
+        row = {
+            "ts": cn_now("%Y-%m-%d %H:%M:%S"),
+            "kind": kind,
+            "code": str(t.get("code") or ""),
+            "name": t.get("name") or "",
+            "combo": t.get("signal_combo") or "",
+        }
+        for k in ("filled_price", "exit_price", "exit_reason", "pnl_pct",
+                  "tp1", "tp2", "sl1", "mark_price", "mark_pnl_pct"):
+            v = t.get(k)
+            if v is not None:
+                row[k] = v
+        if isinstance(extra, dict):
+            row.update(extra)
+        with open(LIVE_EVENT_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _append_realtime_log(snapshot):
     """Append price snapshot to realtime_log.json (keep last 2000)."""
     try:
@@ -2131,6 +2163,8 @@ def realtime_monitor():
                     # FIX(2026-09-08, 复审 P1-1): 成交记录撮合规则与价格来源
                     t["fill_rule"] = _fr.get("fill_rule") or t.get("fill_rule") or "core.execution:try_fill"
                     t["fill_price_source"] = _fr.get("price_source", "core")
+                    _log_live_event("FILL", t, {"price": _fr["price"],
+                                                "price_source": _fr.get("price_source")})
                     n_fill += 1
             else:
                 # FIX(2026-09-08, 复审 P1-1): 未成交原因显式记录（停牌/涨停/未到日/待回落）
@@ -2152,6 +2186,8 @@ def realtime_monitor():
                             t["status"] = "EXPIRED"
                             t["expire_reason"] = _fr.get("why") or "TIMEOUT"
                             t["note"] = (t.get("note", "") + f" | PENDING过期(valid_from起{_n_td}个交易日>PENDING_EXPIRE_DAYS={getattr(CFG, 'PENDING_EXPIRE_DAYS', 3)}未成交: {_fr.get('why')})").strip()
+                            _log_live_event("EXPIRE", t, {"reason": t["expire_reason"],
+                                                          "days_pending": _n_td})
                 except Exception:
                     pass
             # 未成交原因（停牌/涨停/未到日/待回落）由核心统一返回，本处不重复判定
@@ -2290,6 +2326,9 @@ def realtime_monitor():
                     else:
                         _rem = 0.7 if t.get("tp1_hit") else 1.0
                         t["pnl_pct"] = round((t.get("realized_pnl", 0) or 0) + _rem * (_xr["price"] / ep - 1) * 100 - FEE * _rem, 4)
+                    # R157: 平仓事件（含触发原因与价格, 供面板实时状态区展示）
+                    _log_live_event("CLOSE", t, {"price": _xr.get("price"),
+                                                 "reason": _xr.get("reason")})
                     # R13 生产化: 亏损单的 20 类归因(归因在平仓 vol 点后执行不外溢)
                     if t["pnl_pct"] is not None and t["pnl_pct"] < 0:
                         try:
@@ -2325,6 +2364,9 @@ def realtime_monitor():
                     _tp1_exit_px = float(_xr.get("price") or (tp1 * (1 - SLIPPAGE)))
                     t["realized_pnl"] = 0.3 * (_tp1_exit_px / ep - 1) * 100 - FEE * 0.3
                     t["note"] = (t.get("note", "") + " | TP1(swing high)触发：30%平仓+" + str(round((_tp1_exit_px/ep-1)*100,2)) + "%，SL移保本").strip()
+                    _log_live_event("TP1", t, {"price": _tp1_exit_px,
+                                                "pnl_pct": round((_tp1_exit_px / ep - 1) * 100, 4),
+                                                "sl_moved_to": "BE"})
                 # SL 距离 >8% → 降仓标记（风险控制，账本侧）
                 if not t.get("_sl_far_flagged") and (ep - sl1) / ep > 0.08:
                     t["_sl_far_flagged"] = True

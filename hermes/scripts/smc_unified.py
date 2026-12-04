@@ -7083,6 +7083,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_sd.build_chart_option(_sym, limit=_lim))
             except Exception as _e:
                 self._json({"error": str(_e)})
+        elif path == '/api/sim_live':
+            try:
+                import sim_desk as _sd
+                _ls = _sd.load_live_status()
+                self._json({'html': _sd.build_live_section(_ls),
+                            'session': _ls.get('session'),
+                            'last_tick': _ls.get('last_tick'),
+                            'fresh_sec': _ls.get('fresh_sec')})
+            except Exception as _e:
+                self._json({"error": str(_e)})
         elif path == '/api/sim_settle':
             try:
                 import sim_desk as _sd

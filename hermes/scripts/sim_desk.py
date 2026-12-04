@@ -371,6 +371,8 @@ def load_book():
             'filled_at': str(t.get('filled_at') or ''),
             'mark': _num(mark),
             'pnl_pct': _rnd(pnl),
+            # R157: TP1 是否已触发（部分止盈后 SL 已移保本）
+            'tp1_hit': bool(t.get('tp1_hit')),
             # R155: 当日涨跌幅（相对昨收）+ 来源标注
             'day_chg_pct': _pc.get('day_chg_pct'),
             'prev_close': _pc.get('prev_close'),
@@ -895,6 +897,8 @@ tr:hover td{background:rgba(88,166,255,0.04)}
 .meta{font-size:11px;color:#8b949e;margin-top:4px}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:#8b949e;margin:6px 0 0}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.livebar{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12px;color:#c9d1d9;
+  background:rgba(63,185,80,0.06);border:1px solid rgba(63,185,80,0.25);border-radius:5px;padding:8px 12px}
 </style></head><body>
 <nav><span class="brand">SMC 模拟交易</span>
 <a href="/">仪表</a><a href="/kline">K线</a><a href="/monitor">选股</a>
@@ -920,6 +924,8 @@ tr:hover td{background:rgba(88,166,255,0.04)}
 </div>
 
 <div class="kpis">__KPI__</div>
+
+__LIVE__
 
 __SETTLE__
 
@@ -976,6 +982,20 @@ function initOne(sym){
       chartsInst['__equity__'] = inst;
     })
     .catch(function(e){ dom.innerHTML = "<p style='color:#f85149'>曲线加载失败: "+e+"</p>"; });
+})();
+// 实时状态自动刷新（30s）：/api/sim_live 返回整段 HTML，直接替换卡片
+(function(){
+  var box = document.getElementById('livebox');
+  if(!box) return;
+  function refresh(){
+    fetch('/api/sim_live')
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if(d && d.html){ box.innerHTML = d.html; }
+      })
+      .catch(function(){});
+  }
+  setInterval(refresh, 30000);
 })();
 window.addEventListener('resize', function(){ for(var k in chartsInst){ chartsInst[k].resize(); } });
 </script>
@@ -1159,6 +1179,261 @@ def build_settlement_option(settle):
     }
 
 
+LIVE_EVENTS = ROOT / 'research' / 'handover' / 'live_events.jsonl'
+RT_LOG = ROOT / 'research' / 'realtime_log.json'
+
+
+def load_live_status():
+    """实时状态：交易时段 / 最后 tick / 今日每票高低 / 持仓距 TP-SL / 事件流。
+
+    数据源:
+      realtime_log.json  — 每 30s 一个价格快照（当日 tick 可算盘中高/低）
+      live_events.jsonl  — paper_sim 追加的交易事件 (FILL/TP1/CLOSE/EXPIRE)
+      paper_ledger.json  — 持仓状态 (tp1_hit / sl1 / tp1 / tp2)
+    """
+    today = time.strftime('%Y%m%d')
+    now = time.time()
+
+    # ── 快照与时段 ──
+    ticks, last_ts, session = [], None, 'UNKNOWN'
+    try:
+        rows = json.loads(RT_LOG.read_text(encoding='utf-8'))
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            ts = str(r.get('ts') or '')
+            if ts:
+                last_ts = ts
+            st = str(r.get('status') or '')
+            if st == 'OFF_SESSION':
+                session = 'OFF_SESSION'
+            elif st in ('FILLED', 'PENDING_ORDER', 'OPEN'):
+                session = 'LIVE'
+            if ts[:10].replace('-', '') == today and r.get('price'):
+                ticks.append(r)
+    except Exception:
+        pass
+
+    fresh_sec = None
+    if last_ts:
+        try:
+            fresh_sec = int(now - time.mktime(time.strptime(last_ts, '%Y-%m-%d %H:%M:%S')))
+        except Exception:
+            fresh_sec = None
+
+    # 每票今日 tick 高低
+    intra = {}
+    for r in ticks:
+        c = str(r.get('code') or '')
+        p = _num(r.get('price'))
+        if not c or not p:
+            continue
+        d = intra.setdefault(c, {'last': p, 'high': p, 'low': p, 'n': 0})
+        d['last'] = p
+        d['high'] = max(d['high'], p)
+        d['low'] = min(d['low'], p)
+        d['n'] += 1
+
+    # ── 持仓 + 距离 ──
+    book = load_book()
+    pos = []
+    for r in book['rows']:
+        if r['status'] not in ('FILLED', 'OPEN', 'PENDING_ORDER'):
+            continue
+        code = r['code']
+        px = r.get('mark') or (intra.get(code) or {}).get('last')
+        row = {
+            'symbol': r['symbol'], 'code': code, 'name': r['name'],
+            'status': r['status'], 'status_text': r['status_text'],
+            'status_color': r['status_color'],
+            'entry': r['entry'], 'mark': r.get('mark'),
+            'day_chg_pct': r.get('day_chg_pct'),
+            'pnl_pct': r['pnl_pct'],
+            'tp1': r['tp1'], 'tp2': r['tp2'], 'sl1': r['sl1'],
+            'tp1_hit': bool(r.get('tp1_hit')),
+            'hi': (intra.get(code) or {}).get('high'),
+            'lo': (intra.get(code) or {}).get('low'),
+            'ticks': (intra.get(code) or {}).get('n', 0),
+        }
+
+        def _dist(target):
+            if not target or not px:
+                return None
+            try:
+                return round((float(target) / float(px) - 1) * 100, 2)
+            except Exception:
+                return None
+
+        row['to_tp1'] = _dist(r['tp1'])
+        row['to_tp2'] = _dist(r['tp2'])
+        row['to_sl'] = _dist(r['sl1'])
+        pos.append(row)
+
+    # ── 事件流 ──
+    events = []
+    try:
+        if LIVE_EVENTS.exists():
+            for ln in LIVE_EVENTS.read_text(encoding='utf-8').splitlines()[-200:]:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    e = json.loads(ln)
+                except Exception:
+                    continue
+                events.append(e)
+    except Exception:
+        pass
+    events = events[::-1][:40]
+    # 补录：日志启用前已发生的事件（由账本现状推断，ts 标记为"早于日志"）
+    try:
+        _seen_tp1 = {str(e.get('code')) for e in events if e.get('kind') == 'TP1'}
+        for p in pos:
+            if p.get('tp1_hit') and p['code'] not in _seen_tp1:
+                events.append({'ts': '早于日志', 'kind': 'TP1', 'code': p['code'],
+                               'name': p['name'], 'price': p.get('tp1'),
+                               'note': 'TP1已触发·30%平仓·SL已移保本(补录)'})
+        _seen_close = {str(e.get('code')) for e in events if e.get('kind') == 'CLOSE'}
+        _recent_closed = [t for t in load_ledger()
+                          if isinstance(t, dict) and str(t.get('status')) == 'CLOSED'
+                          and _days_ago(t.get('exit_date') or t.get('filled_at')) <= 3][-6:]
+        for t in _recent_closed:
+            if str(t.get('code')) in _seen_close:
+                continue
+            events.append({'ts': str(t.get('exit_date') or t.get('filled_at') or '')[:16] or '早于日志',
+                           'kind': 'CLOSE', 'code': str(t.get('code')), 'name': t.get('name'),
+                           'price': t.get('exit_price'), 'exit_reason': t.get('exit_reason'),
+                           'pnl_pct': t.get('pnl_pct'), 'note': '补录'})
+    except Exception:
+        pass
+
+    fills_today = sum(1 for e in events if e.get('kind') == 'FILL' and str(e.get('ts', ''))[:10].replace('-', '') == today)
+    closes_today = sum(1 for e in events if e.get('kind') == 'CLOSE' and str(e.get('ts', ''))[:10].replace('-', '') == today)
+
+    return {
+        'session': session,
+        'last_tick': last_ts,
+        'fresh_sec': fresh_sec,
+        'positions': pos,
+        'events': events,
+        'fills_today': fills_today,
+        'closes_today': closes_today,
+        'generated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'tick_symbols': len(intra),
+    }
+
+
+def build_live_section(status):
+    """实时状态区 HTML（服务端首屏渲染；JS 每 30s 调 /api/sim_live 局部刷新）"""
+    s = status or {}
+    sess = s.get('session')
+    if sess == 'LIVE':
+        dot, sess_txt, sess_col = '🟢', '交易时段 · 实时监控中', '#3fb950'
+    elif sess == 'OFF_SESSION':
+        dot, sess_txt, sess_col = '🔴', '非交易时段 · 监控休眠', '#8b949e'
+    else:
+        dot, sess_txt, sess_col = '⚪', '状态未知', '#8b949e'
+
+    fresh = s.get('fresh_sec')
+    fresh_txt = '-' if fresh is None else ('%d 秒前' % fresh)
+    fresh_col = '#3fb950' if (fresh is not None and fresh <= 90) else ('#d29922' if (fresh is not None and fresh <= 600) else '#f85149')
+
+    bar = (
+        "<div class='livebar'>"
+        "<span style='color:" + sess_col + ";font-weight:700'>" + dot + ' ' + html_escape(sess_txt) + "</span>"
+        "<span>最后快照 <b class='mono'>" + html_escape(str(s.get('last_tick') or '-')) + "</b></span>"
+        "<span style='color:" + fresh_col + "'>新鲜度 <b>" + html_escape(fresh_txt) + "</b></span>"
+        "<span>今日成交 <b style='color:#3fb950'>" + str(s.get('fills_today', 0)) + "</b></span>"
+        "<span>今日平仓 <b style='color:#f85149'>" + str(s.get('closes_today', 0)) + "</b></span>"
+        "<span>有报价标的 <b>" + str(s.get('tick_symbols', 0)) + "</b></span>"
+        "<span style='color:#8b949e;font-size:11px'>自动刷新 30s ｜ " + html_escape(str(s.get('generated_at') or '')) + "</span>"
+        "</div>")
+
+    # 盘中监控表
+    trs = []
+    for p in s.get('positions') or []:
+        pnl = p.get('pnl_pct')
+        tp1_state = ("<span style='color:#3fb950'>✓已触发→保本</span>" if p.get('tp1_hit')
+                     else "<span style='color:#8b949e'>待触发</span>")
+        hi = p.get('hi')
+        lo = p.get('lo')
+
+        def _d(v, invert=False):
+            if v is None:
+                return "<span style='color:#484f58'>-</span>"
+            c = '#3fb950' if v > 0 else '#f85149'
+            return "<span style='color:" + c + "'>" + ('%+.2f%%' % v) + "</span>"
+
+        trs.append(
+            "<tr>"
+            "<td class='mono'><a href='#c_" + p['symbol'].replace('.', '_') + "' style='color:#58a6ff'>" + html_escape(p['symbol']) + "</a></td>"
+            "<td>" + html_escape(p['name']) + "</td>"
+            "<td><span style='color:" + p['status_color'] + "'>" + html_escape(p['status_text']) + "</span></td>"
+            "<td class='mono' style='color:#58a6ff'>" + ('-' if p.get('mark') is None else '%.2f' % p['mark'])
+            + ("<br/><span style='font-size:10px;color:" + _pc(p.get('day_chg_pct')) + "'>" + ('%+.2f%%' % p['day_chg_pct']) + "</span>" if p.get('day_chg_pct') is not None else "")
+            + "</td>"
+            "<td class='mono' style='font-size:11px'>" + ('-' if hi is None else '%.2f' % hi)
+            + " <span style='color:#8b949e'>/</span> " + ('-' if lo is None else '%.2f' % lo) + "</td>"
+            "<td class='mono'>" + _d(p.get('to_tp1')) + "</td>"
+            "<td class='mono'>" + _d(p.get('to_tp2')) + "</td>"
+            "<td class='mono'>" + ("<span style='color:#8b949e'>-</span>" if p.get('to_sl') is None
+                                   else "<span style='color:#d29922'>跌 %.2f%% 触及</span>" % abs(p['to_sl'])) + "</td>"
+            "<td style='font-size:11px'>" + tp1_state + "</td>"
+            "<td class='mono' style='color:" + _pc(pnl) + ";font-weight:bold'>"
+            + ('-' if pnl is None else '%+.2f%%' % pnl) + "</td>"
+            "</tr>")
+    pos_html = ''.join(trs) or "<tr><td colspan='10' style='color:#8b949e'>当前无持仓/挂单</td></tr>"
+
+    # 事件流
+    kind_style = {
+        'FILL': ('#3fb950', '✅ 成交'),
+        'TP1': ('#58a6ff', '🎯 TP1 触发(30%平·SL转保本)'),
+        'TP2': ('#2ea043', '🎯 TP2 触发'),
+        'CLOSE': ('#f0883e', '🔔 平仓'),
+        'EXPIRE': ('#8b949e', '⌛ 挂单过期'),
+    }
+    evs = []
+    for e in s.get('events') or []:
+        k = str(e.get('kind') or '')
+        col, lab = kind_style.get(k, ('#8b949e', k))
+        detail = []
+        if e.get('price') is not None:
+            detail.append('价 %.2f' % float(e['price']))
+        elif e.get('filled_price') is not None:
+            detail.append('成交 %.2f' % float(e['filled_price']))
+        if e.get('exit_reason'):
+            detail.append('原因 ' + str(e['exit_reason']))
+        if e.get('reason') and not e.get('exit_reason'):
+            detail.append('原因 ' + str(e['reason']))
+        if e.get('pnl_pct') is not None:
+            detail.append('盈亏 %+.2f%%' % float(e['pnl_pct']))
+        if e.get('price_source'):
+            detail.append('来源 ' + str(e['price_source']))
+        evs.append(
+            "<tr><td class='mono' style='font-size:11px'>" + html_escape(str(e.get('ts') or '')) + "</td>"
+            "<td class='mono'>" + html_escape(str(e.get('code') or '')) + "</td>"
+            "<td>" + html_escape(str(e.get('name') or '')) + "</td>"
+            "<td style='color:" + col + ";font-weight:bold;font-size:11px'>" + html_escape(lab) + "</td>"
+            "<td style='font-size:11px;color:#a5b1c2'>" + html_escape(' ｜ '.join(detail) or '-') + "</td></tr>")
+    ev_html = ''.join(evs) or "<tr><td colspan='5' style='color:#8b949e'>暂无事件（事件从本次上线后开始记录）</td></tr>"
+
+    return (
+        "<div class='card' id='livebox' style='border-left:3px solid #3fb950'>"
+        "<h2>🟢 实时状态</h2>"
+        + bar +
+        "<h3 style='margin:12px 0 6px'>盘中监控 · 距目标/止损还有多远</h3>"
+        "<p style='color:#8b949e;font-size:11px;margin:0 0 6px'>"
+        "距TP1/TP2/SL 为「目标价相对现价」的百分比（正=现价低于目标需上涨，负=已越过）。"
+        "今日高/低取自 30 秒快照序列，可反映盘中涨跌路径。</p>"
+        "<table><thead><tr><th>代码</th><th>名称</th><th>状态</th><th>现价 / 当日涨跌</th>"
+        "<th>今日高 / 低</th><th>距TP1</th><th>距TP2</th><th>距SL</th><th>TP1状态</th><th>浮盈</th>"
+        "</tr></thead><tbody>" + pos_html + "</tbody></table>"
+        "<h3 style='margin:14px 0 6px'>触发事件流（最近 40 条，含成交/TP/SL/过期）</h3>"
+        "<table><thead><tr><th>时间</th><th>代码</th><th>名称</th><th>事件</th><th>明细</th>"
+        "</tr></thead><tbody>" + ev_html + "</tbody></table>"
+        "</div>")
+
+
 def build_simtrade_page():
     book = load_book()
     s = book['summary']
@@ -1248,6 +1523,13 @@ def build_simtrade_page():
     out = out.replace('__CHARTS_JS__', json.dumps(charts, ensure_ascii=False))
     out = out.replace('__LEDGER_MTIME__', html_escape(s['ledger_mtime']))
     out = out.replace('__GENTIME__', html_escape(s['generated_at']))
+    # 实时状态区
+    try:
+        _live = build_live_section(load_live_status())
+    except Exception as _e:
+        _live = ("<div class='card'><h2>🟢 实时状态</h2>"
+                 "<p style='color:#f85149'>实时状态加载失败: " + html_escape(str(_e)) + "</p></div>")
+    out = out.replace('__LIVE__', _live)
     # 结算区块
     try:
         settle = load_settlement()
