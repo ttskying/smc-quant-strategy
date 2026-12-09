@@ -1,0 +1,5 @@
+﻿simtrade=200 len=62179
+挂单价列=True 成交价列=True 下单记录=True
+片段: >距TP2</th><th>距SL</th><th>TP1状态</th><th>浮盈</th></tr></thead><tbody><tr><td class='mono'><a href='#c_000526_SZ' style='color:#58a6ff'>000526.SZ</a></td><td>学大教育</td><td><span style='color:#3fb950'>持仓中</span></td><td class='mono' style='color:#58a6ff'>31.33<br/><span style='font-size:10px;color:#f85149'>-3.09%</span></td><td class='mono' style='font-size:11px'>31.55 <span style='color:#8b949e'>/</span> 31.23</td><td class='mono'><span style='color:#3fb950'>+
+shot=490006
+======================================================================================== | 总判定: ✅ 全部通过

@@ -373,6 +373,14 @@ def load_book():
             'pnl_pct': _rnd(pnl),
             # R157: TP1 是否已触发（部分止盈后 SL 已移保本）
             'tp1_hit': bool(t.get('tp1_hit')),
+            # R158: 下单价格记录（下单时间/挂单价/成交价/滑点/成交来源）
+            'submitted_at': str(t.get('submitted_at') or ''),
+            'valid_from': str(t.get('valid_from') or ''),
+            'order_type': t.get('order_type') or '',
+            'fill_rule': t.get('fill_rule') or '',
+            'price_source': t.get('fill_price_source') or '',
+            'slip_pct': (_rnd((_num(t.get('filled_price')) / _num(t.get('entry_price')) - 1) * 100)
+                         if (_num(t.get('filled_price')) and _num(t.get('entry_price'))) else None),
             # R155: 当日涨跌幅（相对昨收）+ 来源标注
             'day_chg_pct': _pc.get('day_chg_pct'),
             'prev_close': _pc.get('prev_close'),
@@ -931,7 +939,7 @@ __SETTLE__
 
 <div class="card"><h2>持仓 / 挂单 / 近期平仓</h2>
 <table><thead><tr>
-<th>状态</th><th>代码</th><th>名称</th><th>组合逻辑</th><th>信号日</th><th>入场价</th><th>现价 / 涨跌幅</th>
+<th>状态</th><th>代码</th><th>名称</th><th>组合逻辑</th><th>信号日</th><th>挂单价</th><th>成交价</th><th>现价 / 涨跌幅</th>
 <th>持仓盈亏</th><th>分层 TP</th><th>分层 SL</th><th>出场原因</th>
 </tr></thead><tbody>__TABLE__</tbody></table></div>
 
@@ -1476,6 +1484,14 @@ def build_simtrade_page():
             + "<td class='mono' style='font-size:11px'>" + html_escape(r['combo']) + "</td>"
             + "<td class='mono'>" + html_escape(r['signal_date']) + "</td>"
             + "<td class='mono'>" + fmt(r['entry']) + "</td>"
+            + "<td class='mono'>" + (
+                "<span style='color:#8b949e'>待成交</span>" if not r.get('filled')
+                else (fmt(r['filled'])
+                      + ("<br/><span style='font-size:10px;color:#8b949e'>滑 %+.2f%%</span>" % r['slip_pct']
+                         if r.get('slip_pct') is not None else "")
+                      + ("<br/><span style='font-size:10px;color:#58a6ff'>" + html_escape(str(r.get('price_source') or '')) + "</span>"
+                         if r.get('price_source') else ""))
+            ) + "</td>"
             + "<td class='mono' style='color:#58a6ff'>" + fmt(r['mark'])
             + ("<br/><span style='font-size:10px;color:" + pnl_color(r.get('day_chg_pct')) + "'>"
                + ('' if r.get('day_chg_pct') is None else '%+.2f%%' % r['day_chg_pct']) + "</span>"
@@ -1505,6 +1521,19 @@ def build_simtrade_page():
             + pnl_txt + "</span></h3>"
             + "<p style='color:#c9d1d9;font-size:12px;margin:4px 0'>" + _reason_text(r) + "</p>"
             + "<p style='color:#8b949e;font-size:11px;margin:4px 0'><b>入场逻辑</b>：" + html_escape(r['trigger'] or '-') + "</p>"
+            + ("<div style='background:rgba(88,166,255,0.05);border-left:2px solid #58a6ff;padding:6px 10px;margin:6px 0;font-size:11px'>"
+               "<b style='color:#58a6ff'>下单价格记录</b><br/>"
+               "下单时间 <span class='mono'>" + html_escape(r.get('submitted_at') or '-') + "</span>"
+               " ｜ 订单类型 <span class='mono'>" + html_escape(r.get('order_type') or '-') + "</span>"
+               " ｜ 生效起始 <span class='mono'>" + html_escape(r.get('valid_from') or '-') + "</span><br/>"
+               "<b>挂单价 <span class='mono' style='color:#d29922'>" + fmt(r['entry']) + "</span></b>"
+               " ｜ " + ("成交价 <span class='mono' style='color:#3fb950'>" + fmt(r['filled'])
+                         + "</span> 于 <span class='mono'>" + html_escape(r.get('filled_at') or '-') + "</span>"
+                         + (" ｜ 滑点 <span style='color:" + pnl_color(r.get('slip_pct')) + "'>" + ('%+.2f%%' % r['slip_pct']) + "</span>" if r.get('slip_pct') is not None else "")
+                         + (" ｜ 成交来源 <b style='color:#58a6ff'>" + html_escape(str(r.get('price_source'))) + "</b>" if r.get('price_source') else "")
+                         if r.get('filled') else "<span style='color:#8b949e'>尚未成交（等待回踩挂单价或次日开盘兜底）</span>")
+               + (("<br/>撮合规则 <span class='mono' style='color:#8b949e'>" + html_escape(r.get('fill_rule')) + "</span>") if r.get('fill_rule') else "")
+               + "</div>")
             + "<p style='color:#8b949e;font-size:11px;margin:4px 0'><b>TP/SL 锚点依据</b>：" + html_escape(r['anchor_note'] or '-') + "</p>"
             + "<ul style='margin:6px 0 0 16px;padding:0;font-size:11px;color:#a5b1c2'>"
             + (subs or '<li>无子信号链</li>') + "</ul></div>")
